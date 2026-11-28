@@ -18,8 +18,13 @@
 #include "AudioTools.h"
 #include "BluetoothA2DPSink.h"
 #include "ble_control.h"
+#include "text_utils.h"
 
 static constexpr const char *DEVICE_NAME = "BanasisFM";
+
+// 6-digit code the phone asks for when pairing with the BLE control link.
+// Change it before you use the speaker for real.
+static constexpr uint32_t BLE_PASSKEY = 482913;
 
 static constexpr int DAC_PIN_BCK = 26;
 static constexpr int DAC_PIN_DIN = 25;
@@ -37,10 +42,11 @@ BluetoothA2DPSink a2dp_sink(i2s);
 // ---------------------------------------------------------------------------
 
 // Written from the Bluetooth task, read from loop(), so guarded by a spinlock.
+static constexpr size_t TAG_LEN = 128;
 struct TrackInfo {
-  char title[128] = "";
-  char artist[128] = "";
-  char album[128] = "";
+  char title[TAG_LEN] = "";
+  char artist[TAG_LEN] = "";
+  char album[TAG_LEN] = "";
 };
 static TrackInfo track;
 static portMUX_TYPE trackLock = portMUX_INITIALIZER_UNLOCKED;
@@ -96,17 +102,19 @@ static void onMetadata(uint8_t id, const uint8_t *text) {
     case ESP_AVRC_MD_ATTR_ALBUM:  dst = track.album;  break;
     default: return;
   }
+  char tag[TAG_LEN];
+  copyTag(tag, sizeof(tag), reinterpret_cast<const char *>(text));
   portENTER_CRITICAL(&trackLock);
-  strlcpy(dst, reinterpret_cast<const char *>(text), sizeof(track.title));
+  memcpy(dst, tag, TAG_LEN);
   portEXIT_CRITICAL(&trackLock);
 }
 
 // ---------------------------------------------------------------------------
-// BLE commands (handled in loop(), not in the BLE task)
+// BLE commands (handled in loop(), not in the BLE task). Each ends with '\n'.
 //
 //   PING            -> PONG
 //   STATUS          -> STATUS bt=<connected|disconnected> audio=<state> vol=<0-127>
-//   NOW             -> NOW <title>|<album>|<artist>
+//   NOW             -> TITLE <title>, ALBUM <album>, ARTIST <artist>  (three lines)
 //   VOL <0-127>     -> OK VOL <n>      set the A2DP output volume
 //   RGB <r> <g> <b> -> OK RGB r g b    placeholder for the future RGB lights
 // ---------------------------------------------------------------------------
@@ -118,7 +126,7 @@ static void handleCommand(char *cmd) {
   if (args) *args++ = '\0';
   else args = cmd + strlen(cmd);
 
-  char reply[400];
+  char reply[TAG_LEN + 32];
 
   if (!strcasecmp(cmd, "PING")) {
     bleControlSend("PONG");
@@ -131,7 +139,11 @@ static void handleCommand(char *cmd) {
 
   } else if (!strcasecmp(cmd, "NOW")) {
     TrackInfo t = getTrack();
-    snprintf(reply, sizeof(reply), "NOW %s|%s|%s", t.title, t.album, t.artist);
+    snprintf(reply, sizeof(reply), "TITLE %s", t.title);
+    bleControlSend(reply);
+    snprintf(reply, sizeof(reply), "ALBUM %s", t.album);
+    bleControlSend(reply);
+    snprintf(reply, sizeof(reply), "ARTIST %s", t.artist);
     bleControlSend(reply);
 
   } else if (!strcasecmp(cmd, "VOL")) {
@@ -168,15 +180,12 @@ void setup() {
   Serial.begin(115200);
   Serial.println("\nBanasisFM Bluetooth receiver starting...");
 
-  // I2S output to the PCM5102. The A2DP sink updates the sample rate
-  // automatically when the phone negotiates 44.1 kHz or 48 kHz.
+  // I2S output to the PCM5102. Defaults are 44.1 kHz, 16-bit stereo; the A2DP
+  // sink switches the sample rate automatically if the phone sends 48 kHz.
   auto cfg = i2s.defaultConfig(TX_MODE);
   cfg.pin_bck = DAC_PIN_BCK;
   cfg.pin_ws = DAC_PIN_LCK;
   cfg.pin_data = DAC_PIN_DIN;
-  cfg.sample_rate = 44100;
-  cfg.channels = 2;
-  cfg.bits_per_sample = 16;
   cfg.i2s_format = I2S_STD_FORMAT;  // Philips I2S, what the PCM5102 expects with FMT low
   i2s.begin(cfg);
 
@@ -194,7 +203,7 @@ void setup() {
   Serial.printf("[BT] Discoverable as \"%s\"\n", DEVICE_NAME);
 
   // BLE must start after A2DP so it reuses the already running dual-mode stack.
-  bleControlBegin(DEVICE_NAME);
+  bleControlBegin(DEVICE_NAME, BLE_PASSKEY);
 
   Serial.printf("[MEM] Free heap after Bluetooth start: %lu bytes\n", (unsigned long)ESP.getFreeHeap());
 }

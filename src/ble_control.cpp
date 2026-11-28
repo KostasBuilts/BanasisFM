@@ -3,10 +3,12 @@
 #include <Arduino.h>
 #include <BLE2902.h>
 #include <BLEDevice.h>
+#include <BLESecurity.h>
 #include <BLEServer.h>
-#include <BLEUtils.h>
 
 #include <atomic>
+
+#include "text_utils.h"
 
 #define NUS_SERVICE_UUID "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
 #define NUS_RX_UUID      "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
@@ -22,18 +24,12 @@ BLEServer *server = nullptr;
 BLECharacteristic *txChar = nullptr;
 QueueHandle_t commandQueue = nullptr;
 std::atomic<bool> connected{false};
+LineBuffer<BLE_CMD_MAX_LEN> rxLines;  // only used from the BLE task
 
-// Push one command into the queue for loop() to handle. Runs in the BLE task,
-// so it must stay short; the actual work happens in the main loop.
-void enqueue(const char *start, size_t len) {
-  while (len && (start[len - 1] == ' ' || start[len - 1] == '\t')) len--;
-  while (len && (*start == ' ' || *start == '\t')) { start++; len--; }
-  if (!len) return;
-
+// Hand one command to loop(). Runs in the BLE task, so it must stay short.
+void enqueue(const char *line) {
   Command cmd;
-  len = min(len, sizeof(cmd.text) - 1);
-  memcpy(cmd.text, start, len);
-  cmd.text[len] = '\0';
+  strlcpy(cmd.text, line, sizeof(cmd.text));
   if (xQueueSend(commandQueue, &cmd, 0) != pdTRUE) {
     Serial.println("[BLE] Command queue full, dropped command");
   }
@@ -47,32 +43,34 @@ class ServerCallbacks : public BLEServerCallbacks {
 
   void onDisconnect(BLEServer *s) override {
     connected = false;
+    rxLines.clear();  // don't glue the last phone's half command onto the next one
     Serial.println("[BLE] Phone disconnected");
     s->startAdvertising();  // be discoverable again for the next connection
+  }
+};
+
+class SecurityCallbacks : public BLESecurityCallbacks {
+  void onAuthenticationComplete(esp_ble_auth_cmpl_t result) override {
+    if (result.success) {
+      Serial.println("[BLE] Phone paired");
+      return;
+    }
+    // Frees the connection slot so a stranger can't keep the real app locked out.
+    Serial.printf("[BLE] Pairing failed (reason 0x%x), disconnecting\n", result.fail_reason);
+    server->disconnect(server->getConnId());
   }
 };
 
 class RxCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic *c) override {
     String value = c->getValue();
-    const char *p = value.c_str();
-    size_t len = value.length();
-
-    // Split on newlines; text after the last newline is a command too.
-    size_t lineStart = 0;
-    for (size_t i = 0; i < len; i++) {
-      if (p[i] == '\n' || p[i] == '\r') {
-        enqueue(p + lineStart, i - lineStart);
-        lineStart = i + 1;
-      }
-    }
-    enqueue(p + lineStart, len - lineStart);
+    rxLines.feed(value.c_str(), value.length(), enqueue);
   }
 };
 
 }  // namespace
 
-bool bleControlBegin(const char *deviceName) {
+bool bleControlBegin(const char *deviceName, uint32_t passkey) {
   commandQueue = xQueueCreate(8, sizeof(Command));
   if (!commandQueue) return false;
 
@@ -82,16 +80,27 @@ bool bleControlBegin(const char *deviceName) {
   }
   BLEDevice::setMTU(247);  // let the phone negotiate bigger packets
 
+  // Passkey pairing: the board has no screen, so it acts as "display only" and
+  // the phone asks the user to type the fixed passkey. Pairing starts as soon
+  // as a phone connects; bonded phones reconnect without asking again.
+  BLESecurity::setPassKey(true, passkey);
+  BLESecurity::setCapability(ESP_IO_CAP_OUT);
+  BLESecurity::setAuthenticationMode(true, true, true);  // bond, MITM protection, Secure Connections
+  BLEDevice::setSecurityCallbacks(new SecurityCallbacks());
+
   server = BLEDevice::createServer();
   server->setCallbacks(new ServerCallbacks());
 
   BLEService *service = server->createService(NUS_SERVICE_UUID);
 
   txChar = service->createCharacteristic(NUS_TX_UUID, BLECharacteristic::PROPERTY_NOTIFY);
-  txChar->addDescriptor(new BLE2902());
+  BLE2902 *cccd = new BLE2902();
+  cccd->setAccessPermissions(ESP_GATT_PERM_READ_ENC_MITM | ESP_GATT_PERM_WRITE_ENC_MITM);
+  txChar->addDescriptor(cccd);
 
   BLECharacteristic *rxChar = service->createCharacteristic(
       NUS_RX_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  rxChar->setAccessPermissions(ESP_GATT_PERM_WRITE_ENC_MITM);
   rxChar->setCallbacks(new RxCallbacks());
 
   service->start();
@@ -126,8 +135,4 @@ void bleControlSend(const char *line) {
     txChar->setValue(const_cast<uint8_t *>(data + off), min(chunk, msg.length() - off));
     txChar->notify();
   }
-}
-
-bool bleControlConnected() {
-  return connected;
 }
