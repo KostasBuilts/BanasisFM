@@ -3,10 +3,13 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
+#include <Update.h>
 #include <WiFi.h>
 
 #include "admin.h"
+#include "audio.h"
 #include "events.h"
+#include "ota.h"
 
 // web/index.html, gzipped at build time by tools/gzip_ui.py (board_build.embed_files).
 extern const uint8_t ui_start[] asm("_binary__pio_ui_index_html_gz_start");
@@ -71,6 +74,66 @@ void sendUi(AsyncWebServerRequest *r) {
 // Phones probe these to detect a captive network; any reply but the expected one opens the sheet.
 void toPortal(AsyncWebServerRequest *r) { r->redirect("http://192.168.4.1/"); }
 
+// POST /update: one upload at a time. All callbacks run in async_tcp, so no lock is needed.
+enum class Upload : uint8_t { WRITING, DENIED, FAILED, WRONG_IMAGE, DONE };
+AsyncWebServerRequest *uploader = nullptr;
+Upload upload = Upload::FAILED;
+
+bool authorized(AsyncWebServerRequest *r) { return r->authenticate(ADMIN_USER, adminPassword()); }
+
+void onUploadChunk(AsyncWebServerRequest *r, const String &, size_t index, uint8_t *data, size_t len, bool final) {
+  if (index == 0) {
+    if (uploader) return;  // busy: this request is answered with 409
+    uploader = r;
+    r->onDisconnect([r] {
+      if (uploader != r) return;
+      if (upload == Upload::WRITING) Update.abort();
+      uploader = nullptr;
+    });
+    if (!authorized(r)) {
+      upload = Upload::DENIED;
+      return;
+    }
+    Serial.println("[OTA] Upload start");
+    audioPause();
+    upload = Update.begin(UPDATE_SIZE_UNKNOWN) ? Upload::WRITING : Upload::FAILED;
+  }
+  if (r != uploader || upload != Upload::WRITING) return;
+  // ponytail: flash writes block async_tcp for a few ms per chunk; move them to a loop-side buffer if the UI stalls.
+  if (Update.write(data, len) != len) {
+    Update.abort();
+    upload = Upload::FAILED;
+  } else if (final) {
+    upload = !Update.end(true) ? Upload::FAILED : otaImageOk() ? Upload::DONE : Upload::WRONG_IMAGE;
+  }
+}
+
+void onUploadDone(AsyncWebServerRequest *r) {
+  if (r != uploader) {
+    if (!authorized(r)) return r->requestAuthentication(AUTH_BASIC, "BanasisFM");
+    return r->send(uploader ? 409 : 400, "text/plain", uploader ? "Another update is running" : "No firmware file");
+  }
+  Upload result = upload;
+  if (result == Upload::WRITING) {  // body ended without the final chunk
+    Update.abort();
+    result = Upload::FAILED;
+  }
+  uploader = nullptr;
+  switch (result) {
+    case Upload::DENIED: return r->requestAuthentication(AUTH_BASIC, "BanasisFM");
+    case Upload::WRONG_IMAGE: return r->send(400, "text/plain", "Not a BanasisFM image");
+    case Upload::DONE: {
+      Serial.println("[OTA] Upload done");
+      r->send(200, "text/plain", "OK");
+      Cmd c{};
+      c.type = CMD_REBOOT;
+      postCmd(c);
+      return;
+    }
+    default: return r->send(500, "text/plain", Update.errorString());
+  }
+}
+
 // First boot: no admin password yet, so only the setup form is served. No token, no /ws, no /update.
 void beginSetupMode() {
   server.on("/setup", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "setup"); });
@@ -117,6 +180,7 @@ void webBegin() {
   server.addHandler(&ws);
   server.on("/token", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", token); })
       .addMiddleware(&basicAuth);
+  server.on("/update", HTTP_POST, onUploadDone, onUploadChunk);  // auth checked inside, per chunk 0 and at the end
   server.begin();
 }
 

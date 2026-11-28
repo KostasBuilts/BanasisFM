@@ -7,6 +7,7 @@
 #include "audio.h"
 #include "events.h"
 #include "net.h"
+#include "ota.h"
 #include "web.h"
 
 static constexpr uint32_t HEAP_LOG_MS = 60000;
@@ -127,6 +128,7 @@ void setup() {
   audioBegin();
   netBegin();
   webBegin();
+  otaBegin();
   if (!adminPassword()[0]) Serial.println("[SYS] No admin password yet: open the web UI to set one");
   logHeap();
 }
@@ -134,6 +136,7 @@ void setup() {
 void loop() {
   netLoop();
   webLoop();
+  otaLoop();
 
   Cmd c;
   while (nextCmd(c)) handleCommand(c);
