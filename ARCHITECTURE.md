@@ -6,12 +6,12 @@ Build: pioarduino 55.03.313 (arduino-esp32 3.3.13, IDF 5.5) + `custom_sdkconfig`
 ## Modules (public interface only)
 | File | Responsibility | Interface |
 |---|---|---|
-| `config.h` | constexpr pins, names, timeouts, URLs | `DAC_PIN_BCK=26, DAC_PIN_DIN=25, DAC_PIN_LCK=33`, `BT_NAME`, `AP_SSID`, `GH_OWNER_REPO`, timeouts |
-| `secrets/secrets.h` (ignored) | AP/web/OTA passwords | `AP_PASS`, `WEB_USER`, `WEB_PASS`, `OTA_PASS`; examples and `secrets/.gitignore` committed |
+| `config.h` | constexpr pins, names, timeouts, URLs | `DAC_PIN_BCK=26, DAC_PIN_DIN=25, DAC_PIN_LCK=33`, `BT_NAME`, `AP_SSID`, `AP_PASS` (public), `GH_RELEASE_URL`, timeouts |
+| `admin.h/.cpp` | admin password in NVS (set on first boot) | `adminBegin()`, `adminPassword()`, `adminValid()`, `adminSave()` |
 | `events.h/.cpp` | the two cross-module queues | `postEvent(Ev)`, `nextEvent(Ev&)`, `postCmd(const Cmd&)`, `nextCmd(Cmd&)` |
 | `audio.h/.cpp` | A2DP sink + I2S, AVRCP volume/metadata | `audioBegin()`, `audioReady()`, `audioPlaying()`, `audioSetVolume(uint8_t)`, `audioPause()`, `audioStatus(AudioStatus&)` |
 | `net.h/.cpp` | STA/AP state machine, mDNS, DNS, captive, NVS creds | `netBegin()`, `netLoop()`, `netSaveCreds(ssid, pass)`, `netForceAp()`, `netUp()`, `netStatus(NetStatus&)` |
-| `web.h/.cpp` | AsyncWebServer, embedded gz UI, `/ws`, `POST /update` | `webBegin()`, `webBroadcast(const char* json)`, `webClients()` |
+| `web.h/.cpp` | AsyncWebServer, embedded gz UI, `/setup`, `/token`, `/ws`, `POST /update` | `webBegin()`, `webLoop()`, `webBroadcast(const char* json)`, `webClients()` |
 | `ota.h/.cpp` | ArduinoOTA, GitHub pull, image-name check, rollback validation | `otaBegin()`, `otaLoop()`, `otaCheckNow()`, `otaImageOk()` |
 | `main.cpp` | wiring; drains queues, builds status JSON, does reboots | `setup()`, `loop()` |
 | `lib/text/text_utils.h` | host-testable pure helpers | `copyTag()`, `semverNewer(a, b)`, `jsonEscape()` |
@@ -31,6 +31,12 @@ Deleted: `ble_control.*`, `LineBuffer` and its tests, BLE passkey, RGB placehold
 
 Audio runs on core 1 above `loop()`, so web and Wi-Fi work on core 0 can't starve I2S.
 
+## Auth (no passwords in the firmware image; the repo and its releases are public)
+- Hotspot `BanasisFM` / `banasisfm`: public and the same on every radio, so a new owner can join.
+- First boot: no admin password in NVS, so only `GET/POST /setup` exists. The owner picks 8-63 chars; it's stored in NVS (namespace `admin`), then the radio reboots.
+- Afterwards `/token` and `/update` need Basic auth `admin:<password>`. `/ws` needs the per-boot token from `/token`. ArduinoOTA uses the same password (PlatformIO reads it from the ignored `secrets/secrets.ini`).
+- `/`, `/hotspot-detect.html`, `/generate_204` stay open, so captive sheets can show the sign-in form.
+
 ## Data flow (queues, no shared globals)
 - **Event queue** (`Ev` enum, depth 16, producer never blocks): BT callbacks → `EV_BT_CONN`, `EV_BT_AUDIO`, `EV_META`, `EV_VOL`, `EV_RATE`; net → `EV_NET`; ota → `EV_OTA`. `loop()` drains it and broadcasts status if anything changed.
 - **Command queue** (`Cmd{type, int v, char ssid[33], pass[65]}`, depth 8): WS handler parses JSON (ArduinoJson) → `postCmd`. `loop()` runs: volume, Wi-Fi save + reboot, OTA check, reboot, force AP, crash.
@@ -47,6 +53,7 @@ Server → client (on change, and at 1 Hz while clients > 0):
  "sys":{"fw":"1.0.0","slot":"app0","up":1234,"heap":81234,"psram":0,"reset":"POWERON","test":false}}
 {"t":"ota","state":"checking|uptodate|downloading|error|rebooting","msg":"1.0.1"}
 ```
+Also `{"t":"error","msg":"…"}`. Audio state is `started|stopped` (IDF 5.5 aliases SUSPEND/STOPPED).
 Client → server: `{"c":"vol","v":0-127}` (UI throttles to 10/s), `{"c":"wifi","ssid":"…","pass":"…"}`,
 `{"c":"check"}`, `{"c":"reboot"}`, and with `TEST_HOOKS` only: `{"c":"forceap"}`, `{"c":"crash"}`.
 Unknown or malformed messages are dropped and logged.
@@ -71,7 +78,7 @@ STA_UP: mDNS `radio`, `_http._tcp` port 80. Modem sleep stays on (BT/Wi-Fi coexi
 Captive portal: `/hotspot-detect.html`, `/generate_204` and any unknown host → 302 to `http://192.168.4.1/`.
 
 ## OTA
-- **ArduinoOTA:** `setPassword(OTA_PASS)`, `setRebootOnSuccess(false)`, reboot from `loop()`. PlatformIO `upload_flags --auth` comes from the ignored `secrets/secrets.ini` (`extra_configs`, `[env:ota]`).
+- **ArduinoOTA:** `setPassword(adminPassword())`, not started until one is set, `setRebootOnSuccess(false)`, reboot from `loop()`. PlatformIO `upload_flags --auth` comes from the ignored `secrets/secrets.ini` (`extra_configs`, `[env:ota]`).
 - **`POST /update`:** Basic auth (`request->authenticate`) checked in both the request handler and the first upload chunk.
 - **GitHub pull (STA only):** `NetworkClientSecure` + core CA bundle, `HTTPC_FORCE_FOLLOW_REDIRECTS`. Fetch `…/releases/latest/download/version.json` (`{"version":"x.y.z"}`); if `semverNewer`, `HTTPUpdate` with `firmware.bin`, `rebootOnUpdate(false)`. Runs on UI request, and every 24 h of uptime while `!audioPlaying()` (otherwise retried hourly).
 - **Image-name check (all 3 paths):** after `Update.end()`, `esp_ota_get_partition_description(next)` is compared with `esp_app_get_description()->project_name`. On mismatch, `esp_ota_set_boot_partition(running)` reverts the boot slot and the error is reported.

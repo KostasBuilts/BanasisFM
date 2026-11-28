@@ -10,6 +10,8 @@ static constexpr int DAC_PIN_LCK = 33;
 
 static constexpr const char *BT_NAME = "BanasisFM";
 static constexpr const char *AP_SSID = "BanasisFM";
+// Public on purpose: the same on every radio, so a new owner can join and set the admin password.
+static constexpr const char *AP_PASS = "banasisfm";
 static constexpr const char *MDNS_HOST = "radio";  // radio.local
 
 static constexpr uint32_t STA_CONNECT_TIMEOUT_MS = 15000;

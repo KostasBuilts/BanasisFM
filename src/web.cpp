@@ -5,8 +5,8 @@
 #include <ESPAsyncWebServer.h>
 #include <WiFi.h>
 
+#include "admin.h"
 #include "events.h"
-#include "secrets.h"
 
 // web/index.html, gzipped at build time by tools/gzip_ui.py (board_build.embed_files).
 extern const uint8_t ui_start[] asm("_binary__pio_ui_index_html_gz_start");
@@ -71,13 +71,39 @@ void sendUi(AsyncWebServerRequest *r) {
 // Phones probe these to detect a captive network; any reply but the expected one opens the sheet.
 void toPortal(AsyncWebServerRequest *r) { r->redirect("http://192.168.4.1/"); }
 
+// First boot: no admin password yet, so only the setup form is served. No token, no /ws, no /update.
+void beginSetupMode() {
+  server.on("/setup", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "setup"); });
+  server.on("/setup", HTTP_POST, [](AsyncWebServerRequest *r) {
+    const AsyncWebParameter *p = r->getParam("pass", true);
+    if (!p || !adminValid(p->value().c_str(), p->value().length())) return r->send(400, "text/plain", "8-63 characters");
+    Cmd cmd{};
+    cmd.type = CMD_SET_ADMIN;
+    strlcpy(cmd.pass, p->value().c_str(), sizeof(cmd.pass));
+    r->send(postCmd(cmd) ? 200 : 503);
+  });
+}
+
 }  // namespace
 
 void webBegin() {
-  snprintf(token, sizeof(token), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+  server.on("/", HTTP_GET, sendUi);
+  server.on("/hotspot-detect.html", HTTP_GET, toPortal);
+  server.on("/generate_204", HTTP_GET, toPortal);
+  server.onNotFound([](AsyncWebServerRequest *r) {
+    if (WiFi.getMode() & WIFI_AP) toPortal(r);
+    else r->send(404);
+  });
 
-  basicAuth.setUsername(WEB_USER);
-  basicAuth.setPassword(WEB_PASS);
+  if (!adminPassword()[0]) {
+    beginSetupMode();
+    server.begin();
+    return;
+  }
+
+  snprintf(token, sizeof(token), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+  basicAuth.setUsername(ADMIN_USER);
+  basicAuth.setPassword(adminPassword());
   basicAuth.setRealm("BanasisFM");
   basicAuth.setAuthType(AUTH_BASIC);
   basicAuth.generateHash();
@@ -89,16 +115,8 @@ void webBegin() {
     next();
   });
   server.addHandler(&ws);
-
-  server.on("/", HTTP_GET, sendUi);
   server.on("/token", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", token); })
       .addMiddleware(&basicAuth);
-  server.on("/hotspot-detect.html", HTTP_GET, toPortal);
-  server.on("/generate_204", HTTP_GET, toPortal);
-  server.onNotFound([](AsyncWebServerRequest *r) {
-    if (WiFi.getMode() & WIFI_AP) toPortal(r);
-    else r->send(404);
-  });
   server.begin();
 }
 

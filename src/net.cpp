@@ -9,7 +9,6 @@
 #include "audio.h"
 #include "config.h"
 #include "events.h"
-#include "secrets.h"
 
 namespace {
 

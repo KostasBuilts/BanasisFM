@@ -14,13 +14,13 @@ struct Ev {
   char msg[32];
 };
 
-enum CmdType : uint8_t { CMD_VOL, CMD_WIFI, CMD_CHECK, CMD_REBOOT, CMD_FORCE_AP, CMD_CRASH };
+enum CmdType : uint8_t { CMD_VOL, CMD_WIFI, CMD_SET_ADMIN, CMD_CHECK, CMD_REBOOT, CMD_FORCE_AP, CMD_CRASH };
 
 struct Cmd {
   CmdType type;
   int v;
   char ssid[33];
-  char pass[65];
+  char pass[65];  // Wi-Fi or admin password
 };
 
 void eventsBegin();

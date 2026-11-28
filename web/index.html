@@ -32,10 +32,20 @@ progress{width:100%;margin-top:.6rem}
 <h1>BanasisFM</h1>
 <p id="msg" role="status" aria-live="polite"></p>
 
-<section id="login">
+<section id="setup" hidden>
+<h2>Set admin password</h2>
+<p class="sub">First start. Choose the password for this radio's web page and firmware updates. The user name is <b>admin</b>.</p>
+<form id="setupForm">
+<label for="np">New password (8-63 characters)</label><input id="np" type="password" minlength="8" maxlength="63" autocomplete="new-password" required>
+<label for="np2">Repeat password</label><input id="np2" type="password" minlength="8" maxlength="63" autocomplete="new-password" required>
+<button>Set password</button>
+</form>
+</section>
+
+<section id="login" hidden>
 <h2>Sign in</h2>
 <form id="loginForm">
-<label for="u">User</label><input id="u" type="text" autocomplete="username" required>
+<label for="u">User</label><input id="u" type="text" value="admin" autocomplete="username" required>
 <label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
 <button>Connect</button>
 </form>
@@ -158,7 +168,22 @@ $('upload').onclick = () => {
   x.send(fd);
 };
 
-if (auth) reconnect();
+$('setupForm').onsubmit = async e => {
+  e.preventDefault();
+  if ($('np').value !== $('np2').value) return msg('The passwords do not match');
+  const r = await fetch('/setup', {method: 'POST', body: new URLSearchParams({pass: $('np').value})}).catch(() => null);
+  if (!r || !r.ok) return msg('Could not set the password');
+  $('setup').hidden = true;
+  msg('Password set. The radio restarts; sign in as admin in a few seconds.');
+  setTimeout(() => { $('login').hidden = false; }, 5000);
+};
+
+(async () => {  // a radio without an admin password only answers /setup
+  const r = await fetch('/setup').catch(() => null);
+  if (r && r.ok) return $('setup').hidden = false;
+  $('login').hidden = false;
+  if (auth) reconnect();
+})();
 </script>
 </body>
 </html>

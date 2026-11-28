@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <esp_ota_ops.h>
 
+#include "admin.h"
 #include "audio.h"
 #include "events.h"
 #include "net.h"
@@ -91,6 +92,12 @@ static void handleCommand(const Cmd &c) {
         webBroadcast("{\"t\":\"error\",\"msg\":\"Invalid Wi-Fi credentials\"}");
       }
       break;
+    case CMD_SET_ADMIN:
+      if (adminSave(c.pass)) {
+        Serial.println("[SYS] Admin password set, rebooting");
+        scheduleReboot();
+      }
+      break;
     case CMD_CHECK:
       break;  // GitHub pull arrives in M6
     case CMD_REBOOT:
@@ -116,9 +123,11 @@ void setup() {
   Serial.printf("\nBanasisFM %s, slot %s, reset %s\n", FW_VERSION, esp_ota_get_running_partition()->label,
                 resetReasonStr(esp_reset_reason()));
   eventsBegin();
+  adminBegin();
   audioBegin();
   netBegin();
   webBegin();
+  if (!adminPassword()[0]) Serial.println("[SYS] No admin password yet: open the web UI to set one");
   logHeap();
 }
 
