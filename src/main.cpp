@@ -80,6 +80,16 @@ static void broadcastStatus() {
   webBroadcast(buf);
 }
 
+static void broadcastOta(const Ev &e) {
+  JsonDocument doc;
+  doc["t"] = "ota";
+  doc["state"] = e.state;
+  doc["msg"] = e.msg;
+  char buf[96];
+  serializeJson(doc, buf, sizeof(buf));
+  webBroadcast(buf);
+}
+
 static void handleCommand(const Cmd &c) {
   switch (c.type) {
     case CMD_VOL:
@@ -100,7 +110,8 @@ static void handleCommand(const Cmd &c) {
       }
       break;
     case CMD_CHECK:
-      break;  // GitHub pull arrives in M6
+      otaCheckNow();
+      break;
     case CMD_REBOOT:
       Serial.println("[SYS] Reboot requested");
       scheduleReboot();
@@ -143,7 +154,10 @@ void loop() {
 
   bool changed = false;
   Ev e;
-  while (nextEvent(e)) changed = true;
+  while (nextEvent(e)) {
+    if (e.type == EV_OTA) broadcastOta(e);
+    else changed = true;
+  }
   static uint32_t lastStatus = 0;
   if (webClients() && (changed || millis() - lastStatus >= STATUS_PERIOD_MS)) {
     lastStatus = millis();

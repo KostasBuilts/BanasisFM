@@ -33,11 +33,28 @@ static void test_tag_ascii_cut() {
   TEST_ASSERT_EQUAL_STRING("hel", dst);
 }
 
+static void test_semver_newer() {
+  TEST_ASSERT_TRUE(semverNewer("1.0.1", "1.0.0"));
+  TEST_ASSERT_TRUE(semverNewer("1.10.0", "1.9.9"));  // numeric, not string compare
+  TEST_ASSERT_TRUE(semverNewer("v2.0.0", "1.99.99"));
+  TEST_ASSERT_FALSE(semverNewer("1.0.0", "1.0.0"));
+  TEST_ASSERT_FALSE(semverNewer("1.0.0", "1.0.1"));
+}
+
+static void test_semver_rejects_garbage() {
+  TEST_ASSERT_FALSE(semverNewer("", "1.0.0"));
+  TEST_ASSERT_FALSE(semverNewer("1.0", "0.9.0"));
+  TEST_ASSERT_FALSE(semverNewer("1.0.1-rc1", "1.0.0"));
+  TEST_ASSERT_FALSE(semverNewer("9.9.9", "garbage"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_tag_line_breaks_become_spaces);
   RUN_TEST(test_tag_cut_keeps_whole_greek_letters);
   RUN_TEST(test_tag_cut_drops_3_byte_letter);
   RUN_TEST(test_tag_ascii_cut);
+  RUN_TEST(test_semver_newer);
+  RUN_TEST(test_semver_rejects_garbage);
   return UNITY_END();
 }

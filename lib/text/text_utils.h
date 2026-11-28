@@ -3,6 +3,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 // Copies a track tag into dst. Line breaks become spaces (every reply is one
@@ -18,4 +19,19 @@ inline void copyTag(char *dst, size_t size, const char *src) {
   for (char *p = dst; *p; p++) {
     if (*p == '\n' || *p == '\r') *p = ' ';
   }
+}
+
+// True if version `a` is newer than `b`. Both are "x.y.z" (an optional leading 'v' is
+// allowed). Anything else counts as not newer, so a broken version.json never updates.
+inline bool semverNewer(const char *a, const char *b) {
+  unsigned x[3], y[3];
+  char end;
+  if (*a == 'v') a++;
+  if (*b == 'v') b++;
+  if (sscanf(a, "%u.%u.%u%c", &x[0], &x[1], &x[2], &end) != 3) return false;
+  if (sscanf(b, "%u.%u.%u%c", &y[0], &y[1], &y[2], &end) != 3) return false;
+  for (int i = 0; i < 3; i++) {
+    if (x[i] != y[i]) return x[i] > y[i];
+  }
+  return false;
 }

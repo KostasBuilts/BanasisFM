@@ -1,7 +1,11 @@
 #include "ota.h"
 
 #include <Arduino.h>
+#include <ArduinoJson.h>
 #include <ArduinoOTA.h>
+#include <HTTPClient.h>
+#include <HTTPUpdate.h>
+#include <NetworkClientSecure.h>
 #include <esp_ota_ops.h>
 
 #include "admin.h"
@@ -9,6 +13,7 @@
 #include "config.h"
 #include "events.h"
 #include "net.h"
+#include "text_utils.h"
 
 // The core marks a new image valid at boot unless this returns true (esp32-hal-misc.c:315).
 // We decide ourselves, 30 s after boot, in validateOnce().
@@ -41,7 +46,75 @@ void validateOnce() {
   else esp_ota_mark_app_invalid_rollback_and_reboot();
 }
 
+bool pullRequested = false;
+uint32_t nextPull = OTA_PULL_PERIOD_MS;
+
+void report(const char *state, const char *msg = "") {
+  Ev e{EV_OTA, state, ""};
+  strlcpy(e.msg, msg, sizeof(e.msg));
+  postEvent(e);
+  Serial.printf("[OTA] Pull: %s %s\n", state, msg);
+}
+
+// Blocks loop() for the download; audio has its own task and is idle anyway.
+void pull() {
+  NetStatus n;
+  netStatus(n);
+  if (n.mode != NetMode::STA) return report("error", "needs the home Wi-Fi");
+  if (audioPlaying()) return report("error", "audio is playing");
+  if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < OTA_PULL_MIN_HEAP) return report("error", "low memory");
+  report("checking");
+
+  NetworkClientSecure client;
+  client.useBuiltinCACertBundle();
+  char remote[16] = "";
+  {
+    HTTPClient http;
+    http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);  // latest/download/... redirects to the asset host
+    if (!http.begin(client, String(GH_RELEASE_URL) + "version.json")) return report("error", "bad URL");
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+      char m[32];
+      snprintf(m, sizeof(m), "version.json HTTP %d", code);
+      http.end();
+      return report("error", m);
+    }
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, http.getString());
+    http.end();
+    if (err) return report("error", "bad version.json");
+    strlcpy(remote, doc["version"] | "", sizeof(remote));
+  }
+  if (!semverNewer(remote, FW_VERSION)) return report("uptodate", FW_VERSION);
+
+  report("downloading", remote);
+  HTTPUpdate updater;
+  updater.rebootOnUpdate(false);
+  updater.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+  if (updater.update(client, String(GH_RELEASE_URL) + "firmware.bin") != HTTP_UPDATE_OK)
+    return report("error", updater.getLastErrorString().c_str());
+  if (!otaImageOk()) return report("error", "not a BanasisFM image");
+  report("rebooting", remote);
+  requestReboot();
+}
+
+void pullWhenDue() {
+  if (!pullRequested && (int32_t)(millis() - nextPull) < 0) return;
+  bool onDemand = pullRequested;
+  pullRequested = false;
+  NetStatus n;
+  netStatus(n);
+  if (!onDemand && (audioPlaying() || n.mode != NetMode::STA)) {
+    nextPull = millis() + OTA_PULL_RETRY_MS;  // daily check: try again in an hour
+    return;
+  }
+  nextPull = millis() + OTA_PULL_PERIOD_MS;
+  pull();
+}
+
 }  // namespace
+
+void otaCheckNow() { pullRequested = true; }
 
 bool otaImageOk() {
   const esp_partition_t *next = esp_ota_get_boot_partition();  // Update.end() just pointed boot here
@@ -79,4 +152,5 @@ void otaBegin() {
 void otaLoop() {
   if (adminPassword()[0]) ArduinoOTA.handle();
   validateOnce();
+  pullWhenDue();
 }
