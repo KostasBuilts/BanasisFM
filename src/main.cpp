@@ -15,8 +15,9 @@
 #include "config.h"
 #include "secrets.h"
 
-I2SStream i2s;
-BluetoothA2DPSink a2dp(i2s);
+// Built in setup(): their constructors allocate, which fails during global init.
+I2SStream *i2s;
+BluetoothA2DPSink *a2dp;
 AsyncWebServer server(80);
 AsyncWebSocket ws("/ws");
 DNSServer dns;
@@ -25,13 +26,15 @@ void setup() {
   Serial.begin(115200);
   Serial.printf("\nBanasisFM %s, PSRAM %u bytes\n", FW_VERSION, (unsigned)ESP.getPsramSize());
 
-  auto cfg = i2s.defaultConfig(TX_MODE);
+  i2s = new I2SStream();
+  a2dp = new BluetoothA2DPSink(*i2s);
+  auto cfg = i2s->defaultConfig(TX_MODE);
   cfg.pin_bck = DAC_PIN_BCK;
   cfg.pin_ws = DAC_PIN_LCK;
   cfg.pin_data = DAC_PIN_DIN;
   cfg.i2s_format = I2S_STD_FORMAT;
-  i2s.begin(cfg);
-  a2dp.start(BT_NAME);
+  i2s->begin(cfg);
+  a2dp->start(BT_NAME);
 
   Preferences prefs;
   prefs.begin("net", true);

@@ -1,13 +1,13 @@
 # BanasisFM — test-build architecture
 
-ESP32 (esp32dev, 4 MiB flash). BT Classic A2DP → PCM5102A over I2S. Control over a Wi-Fi web UI. No BLE.
-Build: pioarduino platform (pinned release on the arduino-esp32 3.3.x line) + `custom_sdkconfig`.
+ESP32-D0WD-Q6 rev 1.0 (esp32dev, 4 MiB flash, **no PSRAM**, measured at M1). BT Classic A2DP → PCM5102A over I2S. Control over a Wi-Fi web UI. No BLE.
+Build: pioarduino 55.03.313 (arduino-esp32 3.3.13, IDF 5.5) + `custom_sdkconfig`. 55.03.312 rejects PlatformIO Core 6.2.0.post1.
 
 ## Modules (public interface only)
 | File | Responsibility | Interface |
 |---|---|---|
 | `config.h` | constexpr pins, names, timeouts, URLs | `DAC_PIN_BCK=26, DAC_PIN_DIN=25, DAC_PIN_LCK=33`, `BT_NAME`, `AP_SSID`, `GH_OWNER_REPO`, timeouts |
-| `secrets.h` (ignored) | AP/web/OTA passwords | `AP_PASS`, `WEB_USER`, `WEB_PASS`, `OTA_PASS`; `secrets.example.h` committed |
+| `secrets/secrets.h` (ignored) | AP/web/OTA passwords | `AP_PASS`, `WEB_USER`, `WEB_PASS`, `OTA_PASS`; examples and `secrets/.gitignore` committed |
 | `events.h/.cpp` | the two cross-module queues | `postEvent(Ev)`, `nextEvent(Ev&)`, `postCmd(const Cmd&)`, `nextCmd(Cmd&)` |
 | `audio.h/.cpp` | A2DP sink + I2S, AVRCP volume/metadata | `audioBegin()`, `audioReady()`, `audioPlaying()`, `audioSetVolume(uint8_t)`, `audioPause()`, `audioStatus(AudioStatus&)` |
 | `net.h/.cpp` | STA/AP state machine, mDNS, DNS, captive, NVS creds | `netBegin()`, `netLoop()`, `netSaveCreds(ssid, pass)`, `netForceAp()`, `netUp()`, `netStatus(NetStatus&)` |
@@ -54,7 +54,7 @@ Unknown or malformed messages are dropped and logged.
 ## Boot sequence
 1. `verifyRollbackLater()` returns true, so the core does not mark the app valid at boot.
 2. Serial, log reset reason, running slot, `FW_VERSION`, PSRAM size.
-3. `audioBegin()`: `esp_bt_controller_mem_release(ESP_BT_MODE_BLE)`, I2S, A2DP `start("BanasisFM")`.
+3. `audioBegin()`: builds the I2S stream and A2DP sink at runtime (their constructors allocate, which crashes as globals), then `start("BanasisFM")`.
 4. `netBegin()` → `webBegin()` → `otaBegin()`.
 5. At t = 30 s, if the slot is `ESP_OTA_IMG_PENDING_VERIFY`: when `audioReady() && netUp() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 40 KB`, call `esp_ota_mark_app_valid_cancel_rollback()`; otherwise `esp_ota_mark_app_invalid_rollback_and_reboot()`.
 
@@ -71,23 +71,24 @@ STA_UP: mDNS `radio`, `_http._tcp` port 80. Modem sleep stays on (BT/Wi-Fi coexi
 Captive portal: `/hotspot-detect.html`, `/generate_204` and any unknown host → 302 to `http://192.168.4.1/`.
 
 ## OTA
-- **ArduinoOTA:** `setPassword(OTA_PASS)`, `setRebootOnSuccess(false)`, reboot from `loop()`. PlatformIO `upload_flags --auth` comes from the ignored `secrets.ini` (`extra_configs`).
+- **ArduinoOTA:** `setPassword(OTA_PASS)`, `setRebootOnSuccess(false)`, reboot from `loop()`. PlatformIO `upload_flags --auth` comes from the ignored `secrets/secrets.ini` (`extra_configs`, `[env:ota]`).
 - **`POST /update`:** Basic auth (`request->authenticate`) checked in both the request handler and the first upload chunk.
 - **GitHub pull (STA only):** `NetworkClientSecure` + core CA bundle, `HTTPC_FORCE_FOLLOW_REDIRECTS`. Fetch `…/releases/latest/download/version.json` (`{"version":"x.y.z"}`); if `semverNewer`, `HTTPUpdate` with `firmware.bin`, `rebootOnUpdate(false)`. Runs on UI request, and every 24 h of uptime while `!audioPlaying()` (otherwise retried hourly).
 - **Image-name check (all 3 paths):** after `Update.end()`, `esp_ota_get_partition_description(next)` is compared with `esp_app_get_description()->project_name`. On mismatch, `esp_ota_set_boot_partition(running)` reverts the boot slot and the error is reported.
 - **Partitions:** `nvs 0x9000/0x5000, otadata 0xE000/0x2000, app0 0x10000/0x1F0000, app1 0x200000/0x1F0000, coredump 0x3F0000/0x10000`.
 
-## sdkconfig (`custom_sdkconfig`)
-`CONFIG_BT_BLE_ENABLED=n`, `CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y`, `CONFIG_BT_SPP_ENABLED=n`, `CONFIG_BT_HFP_ENABLE=n`, `CONFIG_BT_HID_ENABLED=n`,
-`CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_IGNORE_NOTFOUND=y`, `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`, `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y`.
-mbedTLS: `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y` is set only once M1 shows PSRAM is fitted, because without PSRAM it breaks TLS. Until then, the default allocator applies.
+## sdkconfig (`custom_sdkconfig`, see platformio.ini)
+- BT: `BT_BLE_ENABLED=n`, `BLE_MESH=n`, `BT_GATTS/GATTC/BLE_SMP=n`, `BTDM_CTRL_MODE_BR_EDR_ONLY=y`, `BT_SPP/HFP/HID=n`; plus `-DA2DP_SPP_SUPPORT=0`.
+- No PSRAM: `SPIRAM=n`, so the §4 PSRAM item doesn't apply. Wi-Fi uses dynamic TX buffers (`ESP_WIFI_DYNAMIC_TX_BUFFER=y`, the static pool pinned ~25 KB) and `STATIC_RX_BUFFER_NUM=6`.
+- `BOOTLOADER_APP_ROLLBACK_ENABLE=y`, `ESP_COREDUMP_ENABLE_TO_FLASH=y`, `ESP_WIFI_ENTERPRISE_SUPPORT=n`, `ESP_WIFI_SOFTAP_SAE_SUPPORT=n`.
+- BLE controller memory is released by the core (`esp32-hal-misc.c:358`, `bleInUse()` is false).
 
-## Budgets (estimates; M1 replaces them with measured numbers)
-- **Flash (slot 0x1F0000 = 1.94 MiB):** Arduino core + Wi-Fi ~0.55 MB, Bluedroid Classic + A2DP + AudioTools ~0.55 MB, mbedTLS + bundle + HTTPClient/Update ~0.2 MB, AsyncWebServer/AsyncTCP/ArduinoJson ~0.1 MB, mDNS/DNS/ArduinoOTA ~0.05 MB, UI gz ~0.01 MB. **≈1.45–1.6 MB**. Stop line: 1.8 MB.
-- **Internal RAM (no PSRAM, worst case):** BT controller + Bluedroid ~80 KB, Wi-Fi + lwIP ~55 KB, A2DP/I2S buffers ~20 KB, async_tcp + WS ~15 KB. Free after boot ≈ 60–80 KB. A TLS handshake peaks at ~45 KB, so the GitHub pull is the tightest point. The 40 KB rollback floor is checked with no TLS running.
+## Budgets (measured at M1 skeleton; updated per milestone)
+- **Flash (slot 0x1F0000 = 2,031,616 B):** 1,671,583 B (82.3 %). Biggest: libbt 268 KB, net80211 173 KB, lwIP 135 KB, mbedTLS ~226 KB. Stop line 1.8 MB.
+- **Internal heap:** 201 KB free before `setup()`; A2DP up −73 KB; Wi-Fi AP + web + DNS + mDNS + OTA → **50,308 B free** (was 24 KB with static Wi-Fi TX buffers). The TLS pull (~45 KB peak) is the tightest point: it runs only with audio idle, plus mbedTLS dynamic buffers (M6).
 
 ## Risks
-1. Without PSRAM, a TLS pull while BT is connected may run out of memory. Mitigation: pull only when idle, use a small mbedTLS input buffer (`CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384` minimum for GitHub).
+1. No PSRAM and ~50 KB free: a TLS pull while BT is connected may run out of memory. Mitigation: pull only when idle, `MBEDTLS_DYNAMIC_BUFFER`, check free heap before starting.
 2. Wi-Fi/BT coexistence on one radio: A2DP stutter under Wi-Fi load. Mitigation: UI throttling, 1 Hz status, audio task on core 1.
 3. Flash writes during `/update` stall the cache on both cores, so audio drops. That's why A2DP is paused first.
 4. A captive sheet behind Basic auth: the iOS/macOS sheet behaviour with a 401 is untested. The UI page itself may need to stay open in AP mode (decide at M3/M4).
@@ -95,10 +96,8 @@ mbedTLS: `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y` is set only once M1 shows PSRAM i
 6. The Arduino `project_name` may be generic ("arduino-lib-builder") for every Arduino image, which would make the name check useless. See below.
 
 ## APIs not 100 % verified yet (each checked against installed sources before use)
-- pioarduino release tag that matches core 3.3.12 (`55.03.31x`?) and its `custom_sdkconfig` key handling.
-- Whether `esp_app_desc_t.project_name` can be set per project under pioarduino (`CONFIG_APP_PROJECT_NAME`? `PROJECT_NAME` define?). Fallback: compare a `const` marker struct placed in `.rodata_desc`.
+- `esp_app_desc_t.project_name`: the generated `CMakeLists.txt` says `project(BanasisFM)`, so it's probably "BanasisFM". Verify in the ELF at M5.
 - ESP32Async/ESPAsyncWebServer 3.9.x: `onUpload` signature `(req, filename, index, data, len, final)`, `authenticate(user, pass)`, `AsyncWebSocket::textAll` thread-safety from `loop()`.
 - `ArduinoOTA.setRebootOnSuccess()` in core 3.3.x.
 - `NetworkClientSecure::setCACertBundle` symbol for the core bundle (`x509_crt_bundle` embed name) and its use in `HTTPUpdate` on 3.3.x.
-- ESP32-A2DP 1.8.12: task core/priority setters, and whether `set_avrc_rn_volumechange` + `set_on_volumechange` both fire for absolute volume.
 - `WiFi.scanNetworks(true)` while in `WIFI_AP` (needs `WIFI_AP_STA`).

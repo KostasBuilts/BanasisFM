@@ -1,4 +1,4 @@
-// Copy to include/secrets.h (ignored by git) and change every value.
+// Copy to secrets/secrets.h (ignored by git) and change every value.
 #pragma once
 
 static constexpr const char *AP_PASS = "change-me-ap";     // WPA2, 8-63 chars
