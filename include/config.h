@@ -21,7 +21,7 @@ static constexpr uint32_t ROLLBACK_CHECK_MS = 30000;
 static constexpr uint32_t ROLLBACK_MIN_HEAP = 40 * 1024;
 static constexpr uint32_t OTA_PULL_PERIOD_MS = 24UL * 3600 * 1000;
 static constexpr uint32_t OTA_PULL_RETRY_MS = 3600UL * 1000;
-static constexpr uint32_t OTA_PULL_MIN_HEAP = 45 * 1024;  // TLS handshake peak, measured headroom
+static constexpr uint32_t OTA_PULL_MIN_HEAP = 45 * 1024;  // estimated TLS handshake peak; see TESTING.md
 
 static constexpr const char *GH_RELEASE_URL =
     "https://github.com/KostasBuilts/BanasisFM/releases/latest/download/";

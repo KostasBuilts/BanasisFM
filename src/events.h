@@ -28,4 +28,5 @@ void eventsBegin();
 void postEvent(const Ev &e);
 bool nextEvent(Ev &e);
 bool postCmd(const Cmd &c);
+bool postCmd(CmdType type);  // for commands without arguments
 bool nextCmd(Cmd &c);

@@ -75,7 +75,7 @@ static void broadcastStatus() {
   sys["test"] = false;
 #endif
 
-  static char buf[1024];  // three 127-byte tags plus ~300 bytes of fields
+  static char buf[1536];  // three 127-byte tags, up to doubled by JSON escaping, plus ~300 bytes of fields
   serializeJson(doc, buf, sizeof(buf));
   webBroadcast(buf);
 }
@@ -85,7 +85,7 @@ static void broadcastOta(const Ev &e) {
   doc["t"] = "ota";
   doc["state"] = e.state;
   doc["msg"] = e.msg;
-  char buf[96];
+  char buf[128];
   serializeJson(doc, buf, sizeof(buf));
   webBroadcast(buf);
 }
@@ -107,6 +107,8 @@ static void handleCommand(const Cmd &c) {
       if (adminSave(c.pass)) {
         Serial.println("[SYS] Admin password set, rebooting");
         scheduleReboot();
+      } else {
+        Serial.println("[SYS] Could not save the admin password");
       }
       break;
     case CMD_CHECK:

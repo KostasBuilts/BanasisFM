@@ -21,12 +21,6 @@ extern "C" bool verifyRollbackLater() { return true; }
 
 namespace {
 
-void requestReboot() {
-  Cmd c{};
-  c.type = CMD_REBOOT;
-  postCmd(c);
-}
-
 void validateOnce() {
   static bool done = false;
   if (done || millis() < ROLLBACK_CHECK_MS) return;
@@ -47,6 +41,7 @@ void validateOnce() {
 }
 
 bool pullRequested = false;
+// ponytail: "daily" counts uptime, so a radio rebooted more often than every 24 h never checks; use SNTP time if that matters.
 uint32_t nextPull = OTA_PULL_PERIOD_MS;
 
 void report(const char *state, const char *msg = "") {
@@ -95,7 +90,7 @@ void pull() {
     return report("error", updater.getLastErrorString().c_str());
   if (!otaImageOk()) return report("error", "not a BanasisFM image");
   report("rebooting", remote);
-  requestReboot();
+  postCmd(CMD_REBOOT);
 }
 
 void pullWhenDue() {
@@ -116,6 +111,7 @@ void pullWhenDue() {
 
 void otaCheckNow() { pullRequested = true; }
 
+// ponytail: checked after the write, so ArduinoOTA's client already saw "OK"; check the first chunk's app header to fail early.
 bool otaImageOk() {
   const esp_partition_t *next = esp_ota_get_boot_partition();  // Update.end() just pointed boot here
   esp_app_desc_t desc{};
@@ -143,7 +139,7 @@ void otaBegin() {
         audioPause();
       })
       .onEnd([] {
-        if (otaImageOk()) requestReboot();
+        if (otaImageOk()) postCmd(CMD_REBOOT);
       })
       .onError([](ota_error_t e) { Serial.printf("[OTA] ArduinoOTA error %u\n", (unsigned)e); });
   ArduinoOTA.begin();

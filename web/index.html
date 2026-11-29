@@ -65,8 +65,8 @@ progress{width:100%;margin-top:.6rem}
 <h2 id="hNet">Wi-Fi</h2>
 <dl><dt>Mode</dt><dd id="mode">-</dd><dt>SSID</dt><dd id="ssid">-</dd><dt>RSSI</dt><dd id="rssi">-</dd><dt>IP</dt><dd id="ip">-</dd></dl>
 <form id="wifiForm">
-<label for="ws">Network name</label><input id="ws" type="text" maxlength="32" required>
-<label for="wp">Password</label><input id="wp" type="password" maxlength="63">
+<label for="wifiSsid">Network name</label><input id="wifiSsid" type="text" maxlength="32" required>
+<label for="wifiPass">Password</label><input id="wifiPass" type="password" maxlength="63">
 <button>Save and reboot</button>
 </form>
 </section>
@@ -143,9 +143,9 @@ vol.oninput = () => {  // at most 10 messages a second, so the radio isn't flood
 
 $('wifiForm').onsubmit = e => {
   e.preventDefault();
-  const pass = $('wp').value;
+  const pass = $('wifiPass').value;
   if (pass && pass.length < 8) return msg('A Wi-Fi password has at least 8 characters');
-  send({c: 'wifi', ssid: $('ws').value, pass});
+  send({c: 'wifi', ssid: $('wifiSsid').value, pass});
   msg('Saved. Rebooting to join the network...');
 };
 

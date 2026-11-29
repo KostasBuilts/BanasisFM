@@ -99,7 +99,8 @@ void onUploadChunk(AsyncWebServerRequest *r, const String &, size_t index, uint8
     upload = Update.begin(UPDATE_SIZE_UNKNOWN) ? Upload::WRITING : Upload::FAILED;
   }
   if (r != uploader || upload != Upload::WRITING) return;
-  // ponytail: flash writes block async_tcp for a few ms per chunk; move them to a loop-side buffer if the UI stalls.
+  // ponytail: flash writes (and the otadata write in otaImageOk) block async_tcp a few ms per chunk;
+  // move them to a loop-side buffer if the UI stalls during uploads.
   if (Update.write(data, len) != len) {
     Update.abort();
     upload = Upload::FAILED;
@@ -125,9 +126,7 @@ void onUploadDone(AsyncWebServerRequest *r) {
     case Upload::DONE: {
       Serial.println("[OTA] Upload done");
       r->send(200, "text/plain", "OK");
-      Cmd c{};
-      c.type = CMD_REBOOT;
-      postCmd(c);
+      postCmd(CMD_REBOOT);
       return;
     }
     default: return r->send(500, "text/plain", Update.errorString());
@@ -135,6 +134,7 @@ void onUploadDone(AsyncWebServerRequest *r) {
 }
 
 // First boot: no admin password yet, so only the setup form is served. No token, no /ws, no /update.
+// ponytail: whoever reaches the radio first sets the password (trust on first use); add a hardware button if that matters.
 void beginSetupMode() {
   server.on("/setup", HTTP_GET, [](AsyncWebServerRequest *r) { r->send(200, "text/plain", "setup"); });
   server.on("/setup", HTTP_POST, [](AsyncWebServerRequest *r) {
@@ -168,6 +168,7 @@ void webBegin() {
   basicAuth.setUsername(ADMIN_USER);
   basicAuth.setPassword(adminPassword());
   basicAuth.setRealm("BanasisFM");
+  // ponytail: Basic auth over plain HTTP, readable by anyone sniffing the LAN/hotspot; use Digest or TLS outside a trusted network.
   basicAuth.setAuthType(AUTH_BASIC);
   basicAuth.generateHash();
 
